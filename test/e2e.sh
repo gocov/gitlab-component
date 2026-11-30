@@ -49,9 +49,10 @@ printf 'mode: atomic\nexample.com/m/a.go:1.1,3.2 1 1\n' >"$dir/coverage.out"
 
 # job <exit status> <fail-on-gate>: run the job script as a runner would,
 # with the input true or false. It must exit with that status, after the
-# CLI printed the fake server's answer, failed gate included.
+# CLI printed the fake server's answer, failed gate included, and say that
+# fail-on-gate is on when it is and only then.
 job() {
-  local rc=0 out line
+  local rc=0 out line said=false
   out=$(docker run --rm --network host \
     -e GOCOV_TOKEN=e2e-token -e GOCOV_SERVER="http://127.0.0.1:$port" \
     -e GOCOV_PART= -e GOCOV_IGNORE= -e GOCOV_FILES=coverage.out \
@@ -67,6 +68,9 @@ job() {
     'gate: failed: total coverage 75% is below the minimum 90%'; do
     grep -qF -- "$line" <<<"$out" || { echo "FAIL: the output has no '$line'"; exit 1; }
   done
+  if grep -q '^fail-on-gate: ' <<<"$out"; then said=true; fi
+  [ "$said" = "$2" ] || {
+    echo "FAIL: with fail-on-gate $2, the job said it was on: $said"; exit 1; }
 }
 
 echo "--- upload: the failed gate is reported, and the job passes"

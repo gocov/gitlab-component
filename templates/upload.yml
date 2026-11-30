@@ -126,7 +126,10 @@ spec:
       # the same name would override.
       fail_on_gate="$[[ inputs.fail-on-gate ]]"
       gate_flag=
-      if [ "$fail_on_gate" = true ]; then gate_flag=-fail-on-gate; fi
+      if [ "$fail_on_gate" = true ]; then
+        gate_flag=-fail-on-gate
+        echo "fail-on-gate: the job fails, with exit status 3, if the commit fails its coverage gate"
+      fi
       # Under -fail-on-gate the CLI exits 3 for an upload that landed on a
       # commit failing its gate, and 1 for one that did not land. Every file
       # here goes to the same part, and a part's newer upload replaces the

@@ -13,6 +13,11 @@ include:
     inputs:
       files: selftest/coverage.out
       needs: [test]
+      # On, so every push runs this input's true side on GitLab itself. The
+      # script is given the input by interpolation, which only GitLab does:
+      # the job's log says "fail-on-gate:" when it arrived as the script
+      # expects. This project sets no gate, so the upload still passes.
+      fail-on-gate: true
 
 workflow:
   rules:
