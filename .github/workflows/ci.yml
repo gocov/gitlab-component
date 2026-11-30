@@ -42,7 +42,8 @@ jobs:
           (name, spec), = job.items()
           print("#!/bin/sh")
           for line in spec["script"]:
-              print(line)
+              # the one input the script interpolates, filled in as GitLab would
+              print(line.replace("$[[ inputs.fail-on-gate ]]", "false"))
           PY
           shellcheck -s sh -e SC2086 job.sh
       - run: shellcheck test/e2e.sh
