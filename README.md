@@ -55,7 +55,7 @@ SHA on merged-results pipelines.
 | `ignore` | | Glob patterns for files to leave out of the report, comma-separated (`cmd/preview/**,*_mock.go`). See [ignoring files](https://docs.gocov.dev/ignoring-files/). |
 | `fail-on-gate` | `false` | Fail the job, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
 | `allow-failure` | `false` | Let the pipeline pass when the job fails: over a failed upload or, with `fail-on-gate`, a failed gate. |
-| `version` | `v0.38.0` | gocov CLI release to install. The default is the one this component release was tested against. |
+| `version` | `v0.39.0` | gocov CLI release to install. The default is the one this component release was tested against. |
 | `image` | `alpine:3.22` | Image for the upload job. Anything with a POSIX `sh`, `wget` or `curl`, and `sha256sum`. |
 
 The token is never an input: the job reads `GOCOV_TOKEN` from the CI/CD
