@@ -11,7 +11,8 @@
 #   2. OIDC — the job always carries an id_tokens entry named GOCOV_ID_TOKEN
 #      whose audience is the gocov server, so with no token at all the
 #      upload is verified through the workspace's GitLab connection. A
-#      rejected OIDC upload logs the reason and exits 0.
+#      rejected OIDC upload logs the reason and exits 0, or 4 under
+#      -fail-on-gate, the gate having gone unchecked.
 #
 # Inputs are placed into `variables:` and read by the CLI from the
 # environment. The one the script itself reads, fail-on-gate, is interpolated
@@ -131,9 +132,10 @@ spec:
         echo "fail-on-gate: the job fails, with exit status 3, if the commit fails its coverage gate"
       fi
       # Under -fail-on-gate the CLI exits 3 for an upload that landed on a
-      # commit failing its gate, and 1 for one that did not land. Every file
-      # here goes to the same part, and a part's newer upload replaces the
-      # older, so the last upload that landed holds the commit's verdict.
+      # commit failing its gate, and anything else (1, or 4 when sent
+      # without a token) for one that did not land. Every file here goes to
+      # the same part, and a part's newer upload replaces the older, so the
+      # last upload that landed holds the commit's verdict.
       n=0; failed=0; gate=0
       oldifs=$IFS; IFS=','; set -- $GOCOV_FILES; IFS=$oldifs
       for pat in "$@"; do
