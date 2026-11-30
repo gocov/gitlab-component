@@ -73,7 +73,8 @@ The project's workspace (its GitLab group) must be registered on gocov and
 connection that posts the commit status and merge request note. The
 project itself needs no setup: its first upload registers it. A pasted
 `GOCOV_TOKEN` always takes precedence, and a rejected OIDC upload logs the
-reason and exits 0 rather than failing the pipeline.
+reason and exits 0 rather than failing the pipeline, unless
+[`fail-on-gate`](#failing-the-job-on-the-gate) is on.
 
 On a self-managed GitLab, the tokens are issued under your instance's URL;
 the gocov operator has to trust that issuer — see
@@ -96,7 +97,8 @@ include:
       fail-on-gate: true
 ```
 
-The job then exits with status 3, where an upload that fails exits 1. That
+The job then exits with status 3, where an upload that fails exits 1, a
+refused OIDC upload included, since its gate went unchecked. That
 difference lets the pipeline pass over an upload that did not land and
 still stop on the gate: allow only exit code 1 on the job, under the name
 it has in your pipeline, instead of setting `allow-failure`.
@@ -111,7 +113,8 @@ With several files, the last upload that landed decides. In a
 [split build](#split-builds) the gate is judged as each part arrives and
 can fail until the last one lands, so set `fail-on-gate` only on a part
 that uploads after the others. A `version` older than v0.38.0 exits 1 for a
-failed gate, as for a failed upload.
+failed gate, as for a failed upload, and one older than v0.40.0 still exits
+0 for a refused OIDC upload.
 
 ## Split builds
 
