@@ -13,9 +13,9 @@
 #      upload is verified through the workspace's GitLab connection. A
 #      rejected OIDC upload logs the reason and exits 0.
 #
-# Inputs are placed into `variables:` and read by the CLI from the
-# environment; nothing is interpolated into the script text, so an input
-# value cannot inject shell.
+# Inputs are placed into `variables:` and read from the environment, by the
+# CLI or by the script; nothing is interpolated into the script text, so an
+# input value cannot inject shell.
 spec:
   description: >-
     Upload test coverage (Go, JS/TS, Java, Python, PHP, Ruby, .NET, Swift
@@ -57,10 +57,17 @@ spec:
         repo's own ignore settings — comma-separated (e.g.
         "cmd/preview/**,*_mock.go").
       default: ""
+    fail-on-gate:
+      description: >-
+        Fail the job, with exit status 3, when the commit fails its
+        coverage gate. Off by default: the verdict is then only printed.
+      type: boolean
+      default: false
     allow-failure:
       description: >-
-        Let the pipeline pass when the upload fails. Off by default: an
-        upload that fails is worth seeing.
+        Let the pipeline pass when the job fails, whether over a failed
+        upload or, with `fail-on-gate`, a failed gate. Off by default: a
+        failure is worth seeing.
       type: boolean
       default: false
     version:
@@ -86,6 +93,10 @@ spec:
     GOCOV_SERVER: $[[ inputs.server ]]
     GOCOV_PART: $[[ inputs.part ]]
     GOCOV_IGNORE: $[[ inputs.ignore ]]
+    # Inside a larger string, because a variable's value must be a string:
+    # GitLab interpolates an input that is the whole value as its own type,
+    # a boolean here, and one that is part of a string as text.
+    GOCOV_FAIL_ON_GATE: "fail-on-gate=$[[ inputs.fail-on-gate ]]"
     GOCOV_FILES: $[[ inputs.files ]]
     GOCOV_CLI_VERSION: $[[ inputs.version ]]
   script:
@@ -114,7 +125,13 @@ spec:
       if [ -z "${GOCOV_TOKEN:-}" ]; then
         echo "no GOCOV_TOKEN — uploading via OIDC, verified by the server through the workspace's GitLab connection"
       fi
-      n=0; failed=0
+      gate_flag=
+      if [ "$GOCOV_FAIL_ON_GATE" = "fail-on-gate=true" ]; then gate_flag=-fail-on-gate; fi
+      # Under -fail-on-gate the CLI exits 3 for an upload that landed on a
+      # commit failing its gate, and 1 for one that did not land. Every file
+      # here goes to the same part, and a part's newer upload replaces the
+      # older, so the last upload that landed holds the commit's verdict.
+      n=0; failed=0; gate=0
       oldifs=$IFS; IFS=','; set -- $GOCOV_FILES; IFS=$oldifs
       for pat in "$@"; do
         pat=$(printf '%s' "$pat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -124,9 +141,17 @@ spec:
           [ -e "$f" ] || continue
           matched=1; n=$((n + 1))
           echo "uploading $f"
-          "$dir/gocov" upload "$f" || failed=$((failed + 1))
+          rc=0
+          "$dir/gocov" upload $gate_flag "$f" || rc=$?
+          case "$rc" in
+            0) gate=0 ;;
+            3) gate=1 ;;
+            *) failed=$((failed + 1)) ;;
+          esac
         done
         [ "$matched" -eq 1 ] || echo "warning: no files match '$pat'" >&2
       done
       [ "$n" -gt 0 ] || { echo "gocov: no coverage files matched: $GOCOV_FILES" >&2; exit 1; }
-      [ "$failed" -eq 0 ] || { echo "gocov: $failed of $n upload(s) failed" >&2; exit 1; }
+      [ "$failed" -eq 0 ] || echo "gocov: $failed of $n upload(s) failed" >&2
+      [ "$gate" -eq 0 ] || { echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; exit 3; }
+      [ "$failed" -eq 0 ] || exit 1

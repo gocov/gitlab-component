@@ -6,51 +6,72 @@
 # checksum-verified — and uploads a real profile to test/fake_server.py.
 # The test then checks what arrived: the token, the project and commit the
 # CLI detected from the GitLab environment, and the uploader naming exactly
-# the release the template pins. Offline apart from the download, and
-# secret-free, so it gates the bump PRs a gocov release opens here; the
-# GitLab pipeline on the mirror remains the test of the include itself.
+# the release the template pins. The server answers that the commit failed
+# its gate, which the job only reports; run again with fail-on-gate, it
+# must exit 3. Offline apart from the download, and secret-free, so it
+# gates the bump PRs a gocov release opens here; the GitLab pipeline on the
+# mirror remains the test of the include itself.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-read -r want image < <(python3 - <<'PY'
-import yaml
-spec = list(yaml.safe_load_all(open("templates/upload.yml")))[0]["spec"]["inputs"]
-print(spec["version"]["default"], spec["image"]["default"])
+dir=$(mktemp -d "$PWD/e2e-scratch.XXXXXX")
+server=
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf "$dir"' EXIT
+chmod 777 "$dir"
+
+# One reading of the template: the job script goes to $dir/job.sh, and out
+# come the pinned CLI, the default image, and GOCOV_FAIL_ON_GATE as the
+# template words it for the input set and unset. The script compares that
+# wording, so the test takes it from the template rather than repeat it.
+read -r want image gate_on gate_off < <(python3 - "$dir/job.sh" <<'PY'
+import sys, yaml
+spec, job = yaml.safe_load_all(open("templates/upload.yml"))
+inputs = spec["spec"]["inputs"]
+(body,) = job.values()
+with open(sys.argv[1], "w") as f:
+    f.write("\n".join(body["script"]) + "\n")
+var, block = body["variables"]["GOCOV_FAIL_ON_GATE"], "$[[ inputs.fail-on-gate ]]"
+assert block in var, var
+print(inputs["version"]["default"], inputs["image"]["default"],
+      var.replace(block, "true"), var.replace(block, "false"))
 PY
 )
 
-dir=$(mktemp -d "$PWD/e2e-scratch.XXXXXX")
-chmod 777 "$dir"
-python3 - >"$dir/job.sh" <<'PY'
-import yaml
-job = list(yaml.safe_load_all(open("templates/upload.yml")))[1]
-(name, spec), = job.items()
-print("\n".join(spec["script"]))
-PY
 port=18765
 python3 test/fake_server.py "$port" "$dir" &
 server=$!
-trap 'kill "$server" 2>/dev/null; rm -rf "$dir"' EXIT
 for _ in $(seq 1 50); do
   (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
   sleep 0.1
 done
 
 printf 'mode: atomic\nexample.com/m/a.go:1.1,3.2 1 1\n' >"$dir/coverage.out"
-out=$(docker run --rm --network host \
-  -e GOCOV_TOKEN=e2e-token -e GOCOV_SERVER="http://127.0.0.1:$port" \
-  -e GOCOV_PART= -e GOCOV_IGNORE= -e GOCOV_FILES=coverage.out \
-  -e GOCOV_CLI_VERSION="$want" \
-  -e GITLAB_CI=true \
-  -e CI_PROJECT_PATH=gocov/e2e \
-  -e CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567 \
-  -e CI_COMMIT_BRANCH=main \
-  -v "$dir":/work -w /work "$image" sh /work/job.sh 2>&1) || {
-  echo "FAIL: the job script exited non-zero; got:"; printf '%s\n' "$out"; exit 1; }
-printf '%s\n' "$out"
 
-grep -q 'uploaded: 75.0% (3/4 statements)' <<<"$out" || {
-  echo "FAIL: the CLI did not report the fake server's answer"; exit 1; }
+# job <exit status> <GOCOV_FAIL_ON_GATE>: run the job script as a runner
+# would. It must exit with that status, after the CLI printed the fake
+# server's answer, failed gate included.
+job() {
+  local rc=0 out line
+  out=$(docker run --rm --network host \
+    -e GOCOV_TOKEN=e2e-token -e GOCOV_SERVER="http://127.0.0.1:$port" \
+    -e GOCOV_PART= -e GOCOV_IGNORE= -e GOCOV_FILES=coverage.out \
+    -e GOCOV_FAIL_ON_GATE="$2" \
+    -e GOCOV_CLI_VERSION="$want" \
+    -e GITLAB_CI=true \
+    -e CI_PROJECT_PATH=gocov/e2e \
+    -e CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567 \
+    -e CI_COMMIT_BRANCH=main \
+    -v "$dir":/work -w /work "$image" sh /work/job.sh 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" -eq "$1" ] || { echo "FAIL: the job script exited $rc, want $1"; exit 1; }
+  for line in 'uploaded: 75.0% (3/4 statements)' \
+    'gate: failed: total coverage 75% is below the minimum 90%'; do
+    grep -qF -- "$line" <<<"$out" || { echo "FAIL: the output has no '$line'"; exit 1; }
+  done
+}
+
+echo "--- upload: the failed gate is reported, and the job passes"
+job 0 "$gate_off"
 python3 - "$dir/request.json" "$want" <<'PY'
 import json, sys
 req = json.load(open(sys.argv[1])); f = req["fields"]
@@ -67,4 +88,8 @@ if "example.com/m/a.go" not in f.get("profile", ""):
 if bad:
     print("FAIL:\n  " + "\n  ".join(bad)); sys.exit(1)
 PY
-echo "e2e passed: $want uploaded through the component's job script in $image"
+
+echo "--- the same upload with fail-on-gate: the job exits 3"
+job 3 "$gate_on"
+
+echo "e2e passed: $want uploaded through the component's job script in $image; a failed gate fails the job only with fail-on-gate"
