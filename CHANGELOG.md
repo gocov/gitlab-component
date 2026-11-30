@@ -3,6 +3,11 @@
 ## 1.27.0
 
 - Install gocov CLI v0.40.0 (was v0.39.0).
+- With fail-on-gate on, an OIDC upload the server refuses now makes the job
+  exit 1, where it passed: its gate went unchecked.
+- A CI/CD variable named GOCOV_FAIL_ON_GATE no longer overrides the
+  fail-on-gate input.
+- The job's log says when fail-on-gate is on.
 
 ## 1.26.0
 
