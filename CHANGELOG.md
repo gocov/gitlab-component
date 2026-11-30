@@ -3,6 +3,8 @@
 ## 1.26.0
 
 - Install gocov CLI v0.39.0 (was v0.38.0).
+- Add the fail-on-gate input: fail the job, with exit status 3, when the
+  commit fails its coverage gate.
 
 ## 1.25.0
 
