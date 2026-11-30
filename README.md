@@ -46,7 +46,7 @@ SHA on merged-results pipelines.
 
 | Input | Default | Usage |
 |---|---|---|
-| `files` | `coverage.out` | Coverage file(s) to upload, comma-separated, shell globs allowed (`coverage.out`, `cover/*.out`). They must be artifacts of the jobs in `needs`. |
+| `files` | `coverage.out` | Coverage file(s) to upload, comma-separated, shell globs allowed (`coverage.out`, `cover/*.out`). They must be artifacts of the jobs in `needs`. Several files are sent as one upload and merged into one report, where a line any of them covers is covered, so they must share a format; a report in another format is a [separate include](#split-builds) with its own `part`. |
 | `needs` | *(required)* | The job(s) that produced the files, e.g. `[test]`. The upload runs after them and downloads their artifacts. |
 | `stage` | `test` | Stage of the upload job. |
 | `job-name` | `gocov-upload` | Name of the upload job; change it when including the component more than once. |
@@ -55,7 +55,7 @@ SHA on merged-results pipelines.
 | `ignore` | | Glob patterns for files to leave out of the report, comma-separated (`cmd/preview/**,*_mock.go`). See [ignoring files](https://docs.gocov.dev/ignoring-files/). |
 | `fail-on-gate` | `false` | Fail the job, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
 | `allow-failure` | `false` | Let the pipeline pass when the job fails: over a failed upload or, with `fail-on-gate`, a failed gate. |
-| `version` | `v0.41.0` | gocov CLI release to install. The default is the one this component release was tested against. |
+| `version` | `v0.41.0` | gocov CLI release to install. The default is the one this component release was tested against. A version older than v0.42.0 uploads several files one at a time, each replacing the one before, so only the last one counts; the job warns when that happens. |
 | `image` | `alpine:3.22` | Image for the upload job. Anything with a POSIX `sh`, `wget` or `curl`, and `sha256sum`. |
 
 The token is never an input: the job reads `GOCOV_TOKEN` from the CI/CD
@@ -109,7 +109,8 @@ gocov-upload:
     exit_codes: 1
 ```
 
-With several files, the last upload that landed decides. In a
+Several files go up as one upload, and the gate judges the report they
+merge into. In a
 [split build](#split-builds) the gate is judged as each part arrives and
 can fail until the last one lands, so set `fail-on-gate` only on a part
 that uploads after the others. A `version` older than v0.38.0 exits 1 for a
@@ -118,7 +119,9 @@ failed gate, as for a failed upload, and one older than v0.40.0 still exits
 
 ## Split builds
 
-Include the component once per part, each with its own job name:
+Include the component once per part, each with its own job name. Reports
+in different formats, Go and lcov say, are always separate parts: the
+files of one include must share a format.
 
 ```yaml
 include:

@@ -2,8 +2,10 @@
 #
 # Adds one job that downloads the pinned gocov CLI release (sha256-verified
 # against the release's checksums.txt), then uploads the coverage files a
-# previous job left as artifacts. Project, commit, branch and merge request
-# are auto-detected by the CLI from the GitLab CI environment.
+# previous job left as artifacts: all of them in one upload, which the
+# server merges into one report, or, with a CLI older than v0.42.0, one
+# upload per file. Project, commit, branch and merge request are
+# auto-detected by the CLI from the GitLab CI environment.
 #
 # Credentials, in the CLI's own precedence order:
 #   1. $GOCOV_TOKEN — a masked (not protected) CI/CD variable on the project
@@ -29,7 +31,11 @@ spec:
       description: >-
         Coverage file(s) to upload, produced by the jobs in `needs` and
         passed on as artifacts. Comma-separated, shell globs allowed
-        (e.g. "coverage.out" or "cover/*.out").
+        (e.g. "coverage.out" or "cover/*.out"). Several files are sent as
+        one upload and merged into one report, where a line any of them
+        covers is covered, so they must share a coverage format; upload
+        another format by including the component again with its own
+        `part`.
       default: coverage.out
     needs:
       description: >-
@@ -76,6 +82,8 @@ spec:
       description: >-
         gocov CLI version to download, as a gocov/gocov release tag. The
         default is the version this component release was tested against.
+        A version older than v0.42.0 uploads several files one at a time,
+        each replacing the one before, so only the last one counts.
       default: v0.41.0
     image:
       description: >-
@@ -119,7 +127,7 @@ spec:
       mv "$dir/gocov-linux-$arch" "$dir/gocov"
       chmod +x "$dir/gocov"
       echo "gocov CLI $GOCOV_CLI_VERSION installed"
-      # --- upload: every file matching the comma-separated globs
+      # --- upload
       if [ -z "${GOCOV_TOKEN:-}" ]; then
         echo "no GOCOV_TOKEN — uploading via OIDC, verified by the server through the workspace's GitLab connection"
       fi
@@ -131,32 +139,69 @@ spec:
         gate_flag=-fail-on-gate
         echo "fail-on-gate: the job fails, with exit status 3, if the commit fails its coverage gate"
       fi
-      # Under -fail-on-gate the CLI exits 3 for an upload that landed on a
-      # commit failing its gate, and anything else (1, or 4 when sent
-      # without a token) for one that did not land. Every file here goes to
-      # the same part, and a part's newer upload replaces the older, so the
-      # last upload that landed holds the commit's verdict.
-      n=0; failed=0; gate=0
-      oldifs=$IFS; IFS=','; set -- $GOCOV_FILES; IFS=$oldifs
-      for pat in "$@"; do
+      # --- collect: every file matching the comma-separated globs, as the
+      # positional parameters. A pattern is expanded as it always was here,
+      # split on whitespace like any unquoted word.
+      rest="$GOCOV_FILES,"
+      set --
+      while [ -n "$rest" ]; do
+        pat=${rest%%,*}; rest=${rest#*,}
         pat=$(printf '%s' "$pat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
         [ -n "$pat" ] || continue
         matched=0
         for f in $pat; do
           [ -e "$f" ] || continue
-          matched=1; n=$((n + 1))
-          echo "uploading $f"
-          rc=0
-          "$dir/gocov" upload $gate_flag "$f" || rc=$?
-          case "$rc" in
-            0) gate=0 ;;
-            3) gate=1 ;;
-            *) failed=$((failed + 1)) ;;
-          esac
+          matched=1
+          set -- "$@" "$f"
         done
         [ "$matched" -eq 1 ] || echo "warning: no files match '$pat'" >&2
       done
+      n=$#
       [ "$n" -gt 0 ] || { echo "gocov: no coverage files matched: $GOCOV_FILES" >&2; exit 1; }
+      # --- which CLI: from v0.42.0 on, `gocov upload` takes several files
+      # and sends them as one upload, which the server merges into one
+      # report. `gocov version` prints "gocov vX.Y.Z"; anything that is not
+      # vX.Y.Z (a development build prints "gocov dev") counts as new.
+      cli=$("$dir/gocov" version 2>/dev/null || true)
+      cli=${cli#gocov }
+      several=true
+      case "${cli#v}" in
+        *[!0-9.]*|.*|*.|*..*) ;;
+        [0-9]*.[0-9]*.[0-9]*)
+          v=${cli#v}; major=${v%%.*}; v=${v#*.}; minor=${v%%.*}
+          if [ "$major" -eq 0 ] && [ "$minor" -lt 42 ]; then several=false; fi ;;
+      esac
+      # Under -fail-on-gate the CLI exits 3 for an upload that landed on a
+      # commit failing its gate, and anything else (1, or 4 when sent
+      # without a token) for one that did not land.
+      if [ "$n" -gt 1 ] && [ "$several" = true ]; then
+        echo "uploading $n files as one report: $*"
+        rc=0
+        "$dir/gocov" upload $gate_flag "$@" || rc=$?
+        case "$rc" in
+          0) exit 0 ;;
+          3) echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; exit 3 ;;
+          *) echo "gocov: the upload of $n files failed" >&2; exit 1 ;;
+        esac
+      fi
+      # One file, or an older CLI that takes one file per upload. Every
+      # upload goes to the same part, and a part's newer upload replaces
+      # the older, so with several files only the last one counts, and the
+      # last that landed holds the commit's verdict.
+      if [ "$n" -gt 1 ]; then
+        echo "warning: gocov CLI $cli uploads one file at a time: the $n files of this job go to the same part and replace one another, so only the last one counts. Use gocov v0.42.0 or newer, which sends them as one upload (the version input; later releases of this component default to it), or include the component once per file, each with its own part and job-name." >&2
+      fi
+      failed=0; gate=0
+      for f in "$@"; do
+        echo "uploading $f"
+        rc=0
+        "$dir/gocov" upload $gate_flag "$f" || rc=$?
+        case "$rc" in
+          0) gate=0 ;;
+          3) gate=1 ;;
+          *) failed=$((failed + 1)) ;;
+        esac
+      done
       [ "$failed" -eq 0 ] || echo "gocov: $failed of $n upload(s) failed" >&2
       [ "$gate" -eq 0 ] || { echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; exit 3; }
       [ "$failed" -eq 0 ] || exit 1
