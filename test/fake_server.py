@@ -4,7 +4,9 @@
 Answers POST /api/v1/upload the way the real server does on success
 (201 + the JSON the CLI prints from) and writes what it received —
 the Authorization header and every multipart field — to <out>/request.json,
-so the test can assert on what the pinned CLI actually sent.
+so the test can assert on what the pinned CLI actually sent. The answer is
+always that of a commit failing its coverage gate: an upload passes over
+that unless it was told to fail on the gate, and the test runs both.
 
     fake_server.py <port> <out-dir>
 """
@@ -33,8 +35,12 @@ class Handler(BaseHTTPRequestHandler):
         with open(os.path.join(out, "request.json"), "w") as f:
             json.dump({"authorization": self.headers.get("Authorization", ""),
                        "fields": fields}, f, indent=2)
+        # `gate` is where the pinned CLI may still read the verdict from,
+        # `gate_failed` where a newer one does; the real server sends both.
         resp = json.dumps({"id": 1, "total_pct": 75.0, "covered_stmts": 3,
-                           "total_stmts": 4, "build_status": "posted"}).encode()
+                           "total_stmts": 4, "build_status": "posted",
+                           "gate": "failed: total coverage 75% is below the minimum 90%",
+                           "gate_failed": True}).encode()
         self.send_response(201)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(resp)))

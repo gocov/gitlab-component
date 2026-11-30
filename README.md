@@ -53,7 +53,8 @@ SHA on merged-results pipelines.
 | `server` | `https://app.gocov.dev` | gocov server URL. Override when self-hosting. |
 | `part` | | Label for this upload when a commit's coverage is split across jobs; the server merges the parts for the same commit. See [parts](https://docs.gocov.dev/parts/). |
 | `ignore` | | Glob patterns for files to leave out of the report, comma-separated (`cmd/preview/**,*_mock.go`). See [ignoring files](https://docs.gocov.dev/ignoring-files/). |
-| `allow-failure` | `false` | Let the pipeline pass when the upload fails. |
+| `fail-on-gate` | `false` | Fail the job, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
+| `allow-failure` | `false` | Let the pipeline pass when the job fails: over a failed upload or, with `fail-on-gate`, a failed gate. |
 | `version` | `v0.38.0` | gocov CLI release to install. The default is the one this component release was tested against. |
 | `image` | `alpine:3.22` | Image for the upload job. Anything with a POSIX `sh`, `wget` or `curl`, and `sha256sum`. |
 
@@ -77,6 +78,40 @@ reason and exits 0 rather than failing the pipeline.
 On a self-managed GitLab, the tokens are issued under your instance's URL;
 the gocov operator has to trust that issuer — see
 [self-hosting](https://docs.gocov.dev/self-hosting/).
+
+## Failing the job on the gate
+
+A commit that fails its
+[coverage gate](https://docs.gocov.dev/coverage-gate/) is reported as
+failing, and the upload job still passes. With `fail-on-gate` the job fails
+too, so the gate stops the pipeline with no status check to set up in
+GitLab:
+
+```yaml
+include:
+  - component: gitlab.com/gocov/gocov/upload@1
+    inputs:
+      files: coverage.out
+      needs: [test]
+      fail-on-gate: true
+```
+
+The job then exits with status 3, where an upload that fails exits 1. That
+difference lets the pipeline pass over an upload that did not land and
+still stop on the gate: allow only exit code 1 on the job, under the name
+it has in your pipeline, instead of setting `allow-failure`.
+
+```yaml
+gocov-upload:
+  allow_failure:
+    exit_codes: 1
+```
+
+With several files, the last upload that landed decides. In a
+[split build](#split-builds) the gate is judged as each part arrives and
+can fail until the last one lands, so set `fail-on-gate` only on a part
+that uploads after the others. A `version` older than v0.38.0 exits 1 for a
+failed gate, as for a failed upload.
 
 ## Split builds
 
