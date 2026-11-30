@@ -19,7 +19,10 @@ permissions:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    # A named image rather than ubuntu-latest, as in gocov, so the runner
+    # image changes in a PR and not under a release; likewise in the other
+    # workflows.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: Parse the template and the pipeline
@@ -62,6 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Not pinned: these names are required status checks, here and in gocov's release automation.
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
