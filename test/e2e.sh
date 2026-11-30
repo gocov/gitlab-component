@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end test for the component's job script with the CLI it pins:
 #   bash test/e2e.sh
-# Runs the template's script, unchanged, in the default image the way a
-# GitLab runner would — the pinned release is downloaded and
-# checksum-verified — and uploads a real profile to test/fake_server.py.
+# Runs the template's script in the default image the way a GitLab runner
+# would, changed only as GitLab changes it, by filling in the fail-on-gate
+# input — the pinned release is downloaded and checksum-verified — and
+# uploads a real profile to test/fake_server.py.
 # The test then checks what arrived: the token, the project and commit the
 # CLI detected from the GitLab environment, and the uploader naming exactly
 # the release the template pins. The server answers that the commit failed
@@ -19,21 +20,20 @@ server=
 trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf "$dir"' EXIT
 chmod 777 "$dir"
 
-# One reading of the template: the job script goes to $dir/job.sh, and out
-# come the pinned CLI, the default image, and GOCOV_FAIL_ON_GATE as the
-# template words it for the input set and unset. The script compares that
-# wording, so the test takes it from the template rather than repeat it.
-read -r want image gate_on gate_off < <(python3 - "$dir/job.sh" <<'PY'
+# One reading of the template: the job script goes to $dir/job-true.sh and
+# $dir/job-false.sh, with the fail-on-gate input filled in each way, and out
+# come the pinned CLI and the default image.
+read -r want image < <(python3 - "$dir" <<'PY'
 import sys, yaml
 spec, job = yaml.safe_load_all(open("templates/upload.yml"))
 inputs = spec["spec"]["inputs"]
 (body,) = job.values()
-with open(sys.argv[1], "w") as f:
-    f.write("\n".join(body["script"]) + "\n")
-var, block = body["variables"]["GOCOV_FAIL_ON_GATE"], "$[[ inputs.fail-on-gate ]]"
-assert block in var, var
-print(inputs["version"]["default"], inputs["image"]["default"],
-      var.replace(block, "true"), var.replace(block, "false"))
+script, block = "\n".join(body["script"]) + "\n", "$[[ inputs.fail-on-gate ]]"
+assert block in script, "the script no longer reads the fail-on-gate input"
+for value in "true", "false":
+    with open(f"{sys.argv[1]}/job-{value}.sh", "w") as f:
+        f.write(script.replace(block, value))
+print(inputs["version"]["default"], inputs["image"]["default"])
 PY
 )
 
@@ -47,21 +47,20 @@ done
 
 printf 'mode: atomic\nexample.com/m/a.go:1.1,3.2 1 1\n' >"$dir/coverage.out"
 
-# job <exit status> <GOCOV_FAIL_ON_GATE>: run the job script as a runner
-# would. It must exit with that status, after the CLI printed the fake
-# server's answer, failed gate included.
+# job <exit status> <fail-on-gate>: run the job script as a runner would,
+# with the input true or false. It must exit with that status, after the
+# CLI printed the fake server's answer, failed gate included.
 job() {
   local rc=0 out line
   out=$(docker run --rm --network host \
     -e GOCOV_TOKEN=e2e-token -e GOCOV_SERVER="http://127.0.0.1:$port" \
     -e GOCOV_PART= -e GOCOV_IGNORE= -e GOCOV_FILES=coverage.out \
-    -e GOCOV_FAIL_ON_GATE="$2" \
     -e GOCOV_CLI_VERSION="$want" \
     -e GITLAB_CI=true \
     -e CI_PROJECT_PATH=gocov/e2e \
     -e CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567 \
     -e CI_COMMIT_BRANCH=main \
-    -v "$dir":/work -w /work "$image" sh /work/job.sh 2>&1) || rc=$?
+    -v "$dir":/work -w /work "$image" sh "/work/job-$2.sh" 2>&1) || rc=$?
   printf '%s\n' "$out"
   [ "$rc" -eq "$1" ] || { echo "FAIL: the job script exited $rc, want $1"; exit 1; }
   for line in 'uploaded: 75.0% (3/4 statements)' \
@@ -71,7 +70,7 @@ job() {
 }
 
 echo "--- upload: the failed gate is reported, and the job passes"
-job 0 "$gate_off"
+job 0 false
 python3 - "$dir/request.json" "$want" <<'PY'
 import json, sys
 req = json.load(open(sys.argv[1])); f = req["fields"]
@@ -90,6 +89,6 @@ if bad:
 PY
 
 echo "--- the same upload with fail-on-gate: the job exits 3"
-job 3 "$gate_on"
+job 3 true
 
 echo "e2e passed: $want uploaded through the component's job script in $image; a failed gate fails the job only with fail-on-gate"

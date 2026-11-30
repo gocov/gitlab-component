@@ -13,9 +13,10 @@
 #      upload is verified through the workspace's GitLab connection. A
 #      rejected OIDC upload logs the reason and exits 0.
 #
-# Inputs are placed into `variables:` and read from the environment, by the
-# CLI or by the script; nothing is interpolated into the script text, so an
-# input value cannot inject shell.
+# Inputs are placed into `variables:` and read by the CLI from the
+# environment. The one the script itself reads, fail-on-gate, is interpolated
+# into its text instead: a boolean, for which GitLab accepts only true or
+# false, so no input value can inject shell.
 spec:
   description: >-
     Upload test coverage (Go, JS/TS, Java, Python, PHP, Ruby, .NET, Swift
@@ -93,10 +94,6 @@ spec:
     GOCOV_SERVER: $[[ inputs.server ]]
     GOCOV_PART: $[[ inputs.part ]]
     GOCOV_IGNORE: $[[ inputs.ignore ]]
-    # Inside a larger string, because a variable's value must be a string:
-    # GitLab interpolates an input that is the whole value as its own type,
-    # a boolean here, and one that is part of a string as text.
-    GOCOV_FAIL_ON_GATE: "fail-on-gate=$[[ inputs.fail-on-gate ]]"
     GOCOV_FILES: $[[ inputs.files ]]
     GOCOV_CLI_VERSION: $[[ inputs.version ]]
   script:
@@ -125,8 +122,11 @@ spec:
       if [ -z "${GOCOV_TOKEN:-}" ]; then
         echo "no GOCOV_TOKEN — uploading via OIDC, verified by the server through the workspace's GitLab connection"
       fi
+      # In the script and not in a job variable, which a CI/CD variable of
+      # the same name would override.
+      fail_on_gate="$[[ inputs.fail-on-gate ]]"
       gate_flag=
-      if [ "$GOCOV_FAIL_ON_GATE" = "fail-on-gate=true" ]; then gate_flag=-fail-on-gate; fi
+      if [ "$fail_on_gate" = true ]; then gate_flag=-fail-on-gate; fi
       # Under -fail-on-gate the CLI exits 3 for an upload that landed on a
       # commit failing its gate, and 1 for one that did not land. Every file
       # here goes to the same part, and a part's newer upload replaces the
