@@ -133,6 +133,12 @@ include:
       part: frontend
 ```
 
+A part whose job runs only on some changes (`rules: changes:`) is missing
+from the commits that skip it, and their total leaves it out. List that part
+under **Carried parts** in the repository's gocov settings, and those commits
+take it from the last upload that measured it instead — see
+[Carrying a part forward](https://docs.gocov.dev/parts/#carrying-a-part-forward).
+
 ## Self-hosting
 
 ```yaml
