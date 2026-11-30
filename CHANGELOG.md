@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.27.0
+
+- Install gocov CLI v0.40.0 (was v0.39.0).
+
 ## 1.26.0
 
 - Install gocov CLI v0.39.0 (was v0.38.0).
