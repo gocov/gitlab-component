@@ -11,10 +11,16 @@ several) are kept as lists. The answer is always that of a commit failing
 its coverage gate: an upload passes over that unless it was told to fail
 on the gate, and the test runs both.
 
-With a third argument, GET /releases/download/<tag>/<file> serves <file>
-from that directory, standing in for a gocov/gocov GitHub release.
+With a third and a fourth argument, GET /releases/download/<tag>/<file>
+serves <file> from that directory when <tag> is the fourth argument,
+standing in for a gocov/gocov GitHub release; any other tag is a release
+that does not exist (404). Under /flaky/<n>/<run>/releases/download/...
+the same release fails now and then, as GitHub's does: every file answers
+its first <n> requests with HTTP 618, the status GitHub was seen sending,
+and is served after that. <run> keeps the counts of one test run apart
+from another's.
 
-    fake_server.py <port> <out-dir> [<release-dir>]
+    fake_server.py <port> <out-dir> [<release-dir> <tag>]
 """
 import email.parser
 import email.policy
@@ -24,7 +30,8 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port, out = int(sys.argv[1]), sys.argv[2]
-release = sys.argv[3] if len(sys.argv) > 3 else None
+release, tag = (sys.argv[3], sys.argv[4]) if len(sys.argv) > 4 else (None, None)
+requests = {}
 REPEATED = {"ignore", "profiles"}
 
 
@@ -69,12 +76,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(resp)
 
     def do_GET(self):
+        path, fails = self.path, 0
+        if path.startswith("/flaky/"):
+            _, _, n, _, rest = (path.split("/", 4) + ["", ""])[:5]
+            path, fails = "/" + rest, int(n) if n.isdigit() else 0
         prefix = "/releases/download/"
-        name = self.path[len(prefix):].split("/")[-1]
-        if release is None or not self.path.startswith(prefix) \
-                or name in ("", ".", "..") \
+        got_tag, _, name = path[len(prefix):].partition("/")
+        if release is None or not path.startswith(prefix) or got_tag != tag \
+                or name in ("", ".", "..") or "/" in name \
                 or not os.path.isfile(os.path.join(release, name)):
             self.send_error(404)
+            return
+        requests[self.path] = requests.get(self.path, 0) + 1
+        if requests[self.path] <= fails:
+            self.send_error(618, "Flaky")
             return
         with open(os.path.join(release, name), "rb") as f:
             body = f.read()
