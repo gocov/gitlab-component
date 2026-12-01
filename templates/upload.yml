@@ -4,8 +4,9 @@
 # against the release's checksums.txt), then uploads the coverage files a
 # previous job left as artifacts: all of them in one upload, which the
 # server merges into one report, or, with a CLI older than v0.42.0, one
-# upload per file. Project, commit, branch and merge request are
-# auto-detected by the CLI from the GitLab CI environment.
+# upload per file. A download is given four attempts, and the job fails
+# with exit status 1 if it never arrives. Project, commit, branch and merge
+# request are auto-detected by the CLI from the GitLab CI environment.
 #
 # Credentials, in the CLI's own precedence order:
 #   1. $GOCOV_TOKEN — a masked (not protected) CI/CD variable on the project
@@ -117,9 +118,29 @@ spec:
       esac
       base="https://github.com/gocov/gocov/releases/download/$GOCOV_CLI_VERSION"
       dir=$(mktemp -d)
+      # fetch <url> <file>: four attempts, 2, 4 and 6s apart, whatever the
+      # failure. GitHub's release downloads fail for a moment now and then,
+      # with statuses curl's --retry does not count as transient, and wget
+      # retries no HTTP error at all. A download that never succeeds ends
+      # the job with exit status 1, as a failed upload does.
       fetch() {
-        if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$2" "$1"
-        else wget -q -O "$2" "$1"; fi
+        attempt=1
+        while :; do
+          if command -v curl >/dev/null 2>&1; then
+            curl -fsSL -o "$2" "$1" && return 0
+          elif command -v wget >/dev/null 2>&1; then
+            wget -q -O "$2" "$1" && return 0
+          else
+            echo "gocov: neither curl nor wget is installed in this image" >&2; exit 1
+          fi
+          if [ "$attempt" -ge 4 ]; then
+            echo "gocov: could not download ${2##*/} of gocov CLI release $GOCOV_CLI_VERSION in 4 attempts: $1" >&2
+            exit 1
+          fi
+          echo "gocov: the download failed, trying again in $((attempt * 2))s (attempt $((attempt + 1)) of 4)" >&2
+          sleep $((attempt * 2))
+          attempt=$((attempt + 1))
+        done
       }
       fetch "$base/gocov-linux-$arch" "$dir/gocov-linux-$arch"
       fetch "$base/checksums.txt" "$dir/checksums.txt"

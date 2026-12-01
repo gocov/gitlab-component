@@ -25,6 +25,14 @@
 #   GOCOV_E2E_CLI_DIR=../gocov/dist GOCOV_E2E_CLI_VERSION=v0.42.0 bash test/e2e.sh
 # The fake server then serves that directory as the release, and the job
 # script downloads and verifies the CLI from it instead of from GitHub.
+#
+# Last, the download's retry, for real: the fake server serves the release
+# (GOCOV_E2E_CLI_DIR, or else the pinned one, which the test fetches from
+# GitHub itself) failing each file's first requests with HTTP 618, as
+# GitHub's did, and the job must try again and go on to upload, with
+# busybox wget in the default image and with curl in $curl_image. A release
+# that does not exist must cost four attempts and end the job with exit
+# status 1. The waits between attempts add about half a minute.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -34,6 +42,8 @@ trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf "$dir"' EXIT
 chmod 777 "$dir"
 
 port=18765
+# An image with curl, so that the job script's curl side runs too.
+curl_image=curlimages/curl:8.10.1
 cli_dir=${GOCOV_E2E_CLI_DIR:-}
 release=
 if [ -n "$cli_dir" ]; then
@@ -45,7 +55,8 @@ fi
 # One reading of the template: the job script goes to $dir/job-true.sh and
 # $dir/job-false.sh, with the fail-on-gate input filled in each way (and,
 # with GOCOV_E2E_CLI_DIR, the release URL pointed at the fake server), and
-# out come the pinned CLI and the default image.
+# to $dir/job-retry.sh with fail-on-gate off and the release URL read from
+# $GOCOV_E2E_RELEASE; out come the pinned CLI and the default image.
 read -r want image < <(python3 - "$dir" "$release" <<'PY'
 import sys, yaml
 spec, job = yaml.safe_load_all(open("templates/upload.yml"))
@@ -53,9 +64,11 @@ inputs = spec["spec"]["inputs"]
 (body,) = job.values()
 script, block = "\n".join(body["script"]) + "\n", "$[[ inputs.fail-on-gate ]]"
 assert block in script, "the script no longer reads the fail-on-gate input"
+github = "https://github.com/gocov/gocov/releases/download"
+assert github in script, "the script no longer downloads from " + github
+with open(f"{sys.argv[1]}/job-retry.sh", "w") as f:
+    f.write(script.replace(github, "${GOCOV_E2E_RELEASE}").replace(block, "false"))
 if sys.argv[2]:
-    github = "https://github.com/gocov/gocov/releases/download"
-    assert github in script, "the script no longer downloads from " + github
     script = script.replace(github, sys.argv[2])
 for value in "true", "false":
     with open(f"{sys.argv[1]}/job-{value}.sh", "w") as f:
@@ -64,8 +77,9 @@ print(inputs["version"]["default"], inputs["image"]["default"])
 PY
 )
 [ -z "$cli_dir" ] || want=$GOCOV_E2E_CLI_VERSION
+release_dir=${cli_dir:-$dir/release}
 
-python3 test/fake_server.py "$port" "$dir" ${cli_dir:+"$cli_dir"} &
+python3 test/fake_server.py "$port" "$dir" "$release_dir" "$want" &
 server=$!
 for _ in $(seq 1 50); do
   (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break
@@ -183,6 +197,72 @@ if bad:
 PY
 done
 
+# retry <image> <fails> <version> <status>: run the job script in <image>
+# against the flaky release, every file failing its first <fails> requests,
+# with GOCOV_CLI_VERSION <version>; it must exit with <status>. Each run
+# counts its own requests. The output is left in $out.
+runs=0
+retry() {
+  local rc=0
+  runs=$((runs + 1))
+  out=$(docker run --rm --network host \
+    -e GOCOV_E2E_RELEASE="http://127.0.0.1:$port/flaky/$2/run$runs/releases/download" \
+    -e GOCOV_TOKEN=e2e-token -e GOCOV_SERVER="http://127.0.0.1:$port" \
+    -e GOCOV_PART= -e GOCOV_IGNORE= -e GOCOV_FILES=coverage.out \
+    -e GOCOV_CLI_VERSION="$3" \
+    -e GITLAB_CI=true \
+    -e CI_PROJECT_PATH=gocov/e2e \
+    -e CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567 \
+    -e CI_COMMIT_BRANCH=main \
+    -v "$dir":/work -w /work "$1" sh /work/job-retry.sh 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  [ "$rc" -eq "$4" ] || { echo "FAIL: the job script exited $rc, want $4"; exit 1; }
+}
+# again <n>: the job said it was trying again exactly n times.
+again() {
+  local got
+  got=$(grep -c '^gocov: the download failed, trying again in ' <<<"$out" || true)
+  [ "$got" -eq "$1" ] || { echo "FAIL: the job tried again $got times, want $1"; exit 1; }
+}
+
+if [ -z "$cli_dir" ]; then
+  echo "--- fetching the pinned $want from GitHub, for the fake release to serve"
+  arch=$(docker run --rm "$image" uname -m)
+  case "$arch" in
+    x86_64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) echo "FAIL: unexpected docker architecture $arch"; exit 1 ;;
+  esac
+  mkdir -p "$release_dir"
+  for f in "gocov-linux-$arch" checksums.txt; do
+    curl -fsSL --retry 3 --retry-all-errors -o "$release_dir/$f" \
+      "https://github.com/gocov/gocov/releases/download/$want/$f"
+  done
+fi
+
+echo "--- a flaky release, busybox wget in $image: two failures per file, then the upload"
+retry "$image" 2 "$want" 0
+again 4
+has 'trying again in 2s (attempt 2 of 4)'
+has 'trying again in 4s (attempt 3 of 4)'
+has ' 618'
+has "gocov CLI $want installed"
+has 'uploaded: 75.0% (3/4 statements)'
+
+echo "--- the same with curl in $curl_image: one failure per file, then the upload"
+retry "$curl_image" 1 "$want" 0
+again 2
+has 'curl: (22)'
+has 'uploaded: 75.0% (3/4 statements)'
+
+echo "--- a release that does not exist, with curl: four attempts, then exit 1"
+retry "$curl_image" 0 v0.0.0-missing 1
+again 3
+has 'trying again in 6s (attempt 4 of 4)'
+has "gocov: could not download gocov-linux-"
+has " of gocov CLI release v0.0.0-missing in 4 attempts: http://127.0.0.1:$port/"
+lacks 'installed'
+
 how="one upload per file, after the warning"
 [ "$several" = false ] || how="as one upload"
-echo "e2e passed: $want uploaded through the component's job script in $image; a failed gate fails the job only with fail-on-gate; several files went up $how"
+echo "e2e passed: $want uploaded through the component's job script in $image; a failed gate fails the job only with fail-on-gate; several files went up $how; a flaky download was tried again, and a missing release failed the job with exit status 1 after four attempts"

@@ -38,7 +38,9 @@ test tool writes.
 
 The job downloads the pinned gocov CLI release for the runner's
 architecture and verifies its sha256 against the release's
-`checksums.txt`, so there is no toolchain to install. Project, commit,
+`checksums.txt`, so there is no toolchain to install. A download that
+fails is tried again, four attempts in all, and one that never succeeds
+fails the job with exit status 1, as a failed upload does. Project, commit,
 branch and merge request iid are auto-detected, including the real head
 SHA on merged-results pipelines.
 
