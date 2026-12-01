@@ -3,6 +3,13 @@
 ## 1.29.0
 
 - Install gocov CLI v0.42.0 (was v0.41.0).
+- Several files in one job are now one upload, merged into one report: a
+  line any of them covers is covered. Each used to be its own upload,
+  replacing the one before, so only the last file counted. The files must
+  share a format; a report in another format is a separate include with
+  its own part.
+- With a `version` older than v0.42.0 the files still go up one at a time,
+  and the job warns that only the last one counts.
 
 ## 1.28.0
 
