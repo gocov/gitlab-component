@@ -1,5 +1,15 @@
 # Changelog
 
+Changes merged since the last release wait under `## Unreleased`; the
+next release moves them under its version.
+
+## Unreleased
+
+- The CLI download is tried up to four times, a few seconds apart,
+  whatever the failure; it was tried once. When every attempt fails the
+  job names the file, the release and the URL and exits 1, where a failed
+  curl used to end it with curl's own status.
+
 ## 1.29.0
 
 - Install gocov CLI v0.42.0 (was v0.41.0).
