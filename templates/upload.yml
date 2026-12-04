@@ -85,7 +85,7 @@ spec:
         default is the version this component release was tested against.
         A version older than v0.42.0 uploads several files one at a time,
         each replacing the one before, so only the last one counts.
-      default: v0.43.0
+      default: v0.44.0
     image:
       description: >-
         Image the upload job runs in. Anything with a POSIX sh, wget (or
