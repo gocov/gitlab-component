@@ -3,6 +3,10 @@
 Changes merged since the last release wait under `## Unreleased`; the
 next release moves them under its version.
 
+## 1.31.0
+
+- Install gocov CLI v0.44.0 (was v0.43.0).
+
 ## 1.30.0
 
 - Install gocov CLI v0.43.0 (was v0.42.0).
