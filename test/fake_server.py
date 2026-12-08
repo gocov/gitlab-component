@@ -86,13 +86,10 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(201, answer)
 
     def test_results(self, fields):
-        try:
-            with open(os.path.join(out, "test-results-status")) as f:
-                status = int(f.read())
-        except FileNotFoundError:
-            status = 201
-        if status != 201:
-            self.reply(status, {"error": "the fake server refuses test results"})
+        refuse = os.path.join(out, "test-results-status")
+        if os.path.exists(refuse):
+            with open(refuse) as f:
+                self.reply(int(f.read()), {"error": "the fake server refuses test results"})
             return
         reports = "".join(fields.get("reports", []))
         self.reply(201, {"commit": fields.get("commit", ""),

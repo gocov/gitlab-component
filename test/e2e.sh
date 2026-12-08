@@ -62,23 +62,22 @@ if [ -n "$cli_dir" ]; then
 fi
 
 # One reading of the template: the job script goes to $dir/job-true.sh and
-# $dir/job-false.sh, with the fail-on-gate input filled in each way (and,
-# with GOCOV_E2E_CLI_DIR, the release URL pointed at the fake server), and
-# to $dir/job-retry.sh with fail-on-gate off and the release URL read from
-# $GOCOV_E2E_RELEASE; out come the pinned CLI and the default image.
-read -r want image < <(python3 - "$dir" "$release" <<'PY'
+# $dir/job-false.sh, with the fail-on-gate input filled in each way and the
+# release URL read from $GOCOV_E2E_RELEASE, which each run sets: GitHub's,
+# the fake server's for GOCOV_E2E_CLI_DIR or once the test has fetched the
+# pinned release itself, or a flaky one. Out come the pinned CLI and the
+# default image.
+github=https://github.com/gocov/gocov/releases/download
+read -r want image < <(python3 - "$dir" "$github" <<'PY'
 import sys, yaml
 spec, job = yaml.safe_load_all(open("templates/upload.yml"))
 inputs = spec["spec"]["inputs"]
 (body,) = job.values()
 script, block = "\n".join(body["script"]) + "\n", "$[[ inputs.fail-on-gate ]]"
 assert block in script, "the script no longer reads the fail-on-gate input"
-github = "https://github.com/gocov/gocov/releases/download"
+github = sys.argv[2]
 assert github in script, "the script no longer downloads from " + github
-with open(f"{sys.argv[1]}/job-retry.sh", "w") as f:
-    f.write(script.replace(github, "${GOCOV_E2E_RELEASE}").replace(block, "false"))
-if sys.argv[2]:
-    script = script.replace(github, sys.argv[2])
+script = script.replace(github, "${GOCOV_E2E_RELEASE}")
 for value in "true", "false":
     with open(f"{sys.argv[1]}/job-{value}.sh", "w") as f:
         f.write(script.replace(block, value))
@@ -87,6 +86,8 @@ PY
 )
 [ -z "$cli_dir" ] || want=$GOCOV_E2E_CLI_VERSION
 release_dir=${cli_dir:-$dir/release}
+# Where job runs download the CLI from.
+job_release=${release:-$github}
 
 python3 test/fake_server.py "$port" "$dir" "$release_dir" "$want" &
 server=$!
@@ -110,6 +111,7 @@ job() {
   local rc=0 line said=false
   rm -f "$dir/test-results.json" "$dir/test-results.jsonl"
   out=$(docker run --rm --network host \
+    -e GOCOV_E2E_RELEASE="$job_release" \
     -e GOCOV_TOKEN=e2e-token -e GOCOV_SERVER="http://127.0.0.1:$port" \
     -e GOCOV_PART= -e GOCOV_IGNORE= -e GOCOV_FILES="${3:-coverage.out}" \
     -e GOCOV_TEST_RESULTS="${4:-}" \
@@ -136,24 +138,35 @@ job() {
   fi
 }
 
-echo "--- upload: the failed gate is reported, and the job passes"
-job 0 false
-python3 - "$dir/request.json" "$want" <<'PY'
+# request_ok <record> <field> <text>...: the request the fake server kept
+# in $dir/<record> came with the token, project, commit, branch and
+# uploader of the job's build, and its <field> holds each <text> in turn,
+# one per value when the field repeats.
+request_ok() {
+  python3 - "$dir/$1" "$want" "${@:2}" <<'PY'
 import json, sys
-req = json.load(open(sys.argv[1])); f = req["fields"]
+path, version, field, *texts = sys.argv[1:]
+req = json.load(open(path)); f = req["fields"]
 checks = {
     "authorization": (req["authorization"], "Bearer e2e-token"),
     "repo": (f.get("repo"), "gocov/e2e"),
     "commit": (f.get("commit"), "0123456789abcdef0123456789abcdef01234567"),
     "branch": (f.get("branch"), "main"),
-    "uploader": (f.get("uploader"), "gocov " + sys.argv[2]),
+    "uploader": (f.get("uploader"), "gocov " + version),
 }
 bad = [f"{k}: got {g!r}, want {w!r}" for k, (g, w) in checks.items() if g != w]
-if "example.com/m/a.go" not in f.get("profile", ""):
-    bad.append("profile: the coverage file did not arrive")
+got = f.get(field, [])
+got = [got] if isinstance(got, str) else got
+if len(got) != len(texts) or any(t not in g for t, g in zip(texts, got)):
+    bad.append(f"{field}: want {texts!r} in turn, got {got!r}")
 if bad:
     print("FAIL:\n  " + "\n  ".join(bad)); sys.exit(1)
 PY
+}
+
+echo "--- upload: the failed gate is reported, and the job passes"
+job 0 false
+request_ok request.json profile example.com/m/a.go
 
 echo "--- the same upload with fail-on-gate: the job exits 3"
 job 3 true
@@ -260,36 +273,17 @@ XML
 uploaded='uploaded test results for 0123456: 3 cases (1 failed, 1 skipped)'
 old="warning: gocov CLI $want has no upload-tests command, so the test results were not uploaded"
 # sent <n>: the last job sent <n> test-results uploads, 1 or 0; the one
-# carries both reports, and the token, project, commit, branch and
-# uploader the coverage upload does.
+# carries both reports, a.xml then b.xml, with the build's identity.
 sent() {
-  python3 - "$dir/test-results.json" "$dir/test-results.jsonl" "$1" "$want" <<'PY'
-import json, os, sys
-last, log, n, version = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-reqs = [json.loads(line) for line in open(log)] if os.path.exists(log) else []
-bad = []
-if len(reqs) != n:
-    bad.append(f"{len(reqs)} test-results requests, want {n}")
-if n == 0 and os.path.exists(last):
-    bad.append("test-results.json exists, want no test results sent")
-if n == 1 and os.path.exists(last):
-    req = json.load(open(last)); f = req["fields"]
-    checks = {
-        "authorization": (req["authorization"], "Bearer e2e-token"),
-        "repo": (f.get("repo"), "gocov/e2e"),
-        "commit": (f.get("commit"), "0123456789abcdef0123456789abcdef01234567"),
-        "branch": (f.get("branch"), "main"),
-        "uploader": (f.get("uploader"), "gocov " + version),
-    }
-    bad += [f"{k}: got {g!r}, want {w!r}" for k, (g, w) in checks.items() if g != w]
-    got = f.get("reports", [])
-    if len(got) != 2 or "TestFail" not in got[0] or "TestSkip" not in got[1]:
-        bad.append(f"want both reports, a.xml then b.xml, under reports, got {f!r}")
-if bad:
-    print("FAIL:\n  " + "\n  ".join(bad)); sys.exit(1)
-PY
+  local got=0
+  [ ! -e "$dir/test-results.jsonl" ] || got=$(grep -c . "$dir/test-results.jsonl")
+  [ "$got" -eq "$1" ] || { echo "FAIL: $got test-results request(s), want $1"; exit 1; }
+  [ "$1" -eq 0 ] || request_ok test-results.json reports TestFail TestSkip
 }
 
+# These runs take the CLI from the fake server's copy of the release, which
+# is now in $release_dir, rather than download it from GitHub again.
+job_release="http://127.0.0.1:$port/releases/download"
 results='junit/*.xml, missing/*.xml'
 echo "--- test results ($results); $want has gocov upload-tests: $tests"
 job 0 false coverage.out "$results"
@@ -315,18 +309,17 @@ else
   sent 0
 fi
 
-echo "--- test results the server refuses: a warning, and the job still passes"
-echo 500 >"$dir/test-results-status"
-job 0 false coverage.out 'junit/*.xml'
-rm "$dir/test-results-status"
+# A CLI without the command never reaches the server, so this case is for
+# one that has it.
 if [ "$tests" = true ]; then
+  echo "--- test results the server refuses: a warning, and the job still passes"
+  echo 500 >"$dir/test-results-status"
+  job 0 false coverage.out 'junit/*.xml'
+  rm "$dir/test-results-status"
   has 'the fake server refuses test results'
   has 'warning: the test-results upload failed (see above); test results never fail the job'
   lacks "$uploaded"
   sent 1
-else
-  has "$old"
-  sent 0
 fi
 
 # retry <image> <fails> <version> <status>: run the job script in <image>
@@ -347,7 +340,7 @@ retry() {
     -e CI_PROJECT_PATH=gocov/e2e \
     -e CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567 \
     -e CI_COMMIT_BRANCH=main \
-    -v "$dir":/work -w /work "$1" sh /work/job-retry.sh 2>&1) || rc=$?
+    -v "$dir":/work -w /work "$1" sh /work/job-false.sh 2>&1) || rc=$?
   printf '%s\n' "$out"
   [ "$rc" -eq "$4" ] || { echo "FAIL: the job script exited $rc, want $4"; exit 1; }
 }

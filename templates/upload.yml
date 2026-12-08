@@ -174,36 +174,34 @@ spec:
       # shell this script runs in.
       finish() {
         status=$1
-        if [ -n "${GOCOV_TEST_RESULTS:-}" ]; then
-          # The patterns are expanded as the coverage files' are below,
-          # into the function's own positional parameters, which leaves
-          # the script's, the coverage files, as they are.
-          rest="$GOCOV_TEST_RESULTS,"
-          set --
-          while [ -n "$rest" ]; do
-            pat=${rest%%,*}; rest=${rest#*,}
-            pat=$(printf '%s' "$pat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-            [ -n "$pat" ] || continue
-            matched=0
-            for f in $pat; do
-              [ -e "$f" ] || continue
-              matched=1
-              set -- "$@" "$f"
-            done
-            [ "$matched" -eq 1 ] || echo "warning: no test-results files match '$pat'" >&2
+        [ -n "${GOCOV_TEST_RESULTS:-}" ] || exit "$status"
+        # The patterns are expanded as the coverage files' are below, into
+        # the function's own positional parameters, which leaves the
+        # script's, the coverage files, as they are.
+        rest="$GOCOV_TEST_RESULTS,"
+        set --
+        while [ -n "$rest" ]; do
+          pat=${rest%%,*}; rest=${rest#*,}
+          pat=$(printf '%s' "$pat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          [ -n "$pat" ] || continue
+          matched=0
+          for f in $pat; do
+            [ -e "$f" ] || continue
+            matched=1
+            set -- "$@" "$f"
           done
-          # A CLI from before `gocov upload-tests` answers its -h with a
-          # usage error and exit status 1; one that has it, with its flags
-          # and 0.
-          if [ "$#" -eq 0 ]; then
-            echo "warning: no test results matched: $GOCOV_TEST_RESULTS" >&2
-          elif ! "$dir/gocov" upload-tests -h >/dev/null 2>&1; then
-            echo "warning: gocov CLI $GOCOV_CLI_VERSION has no upload-tests command, so the test results were not uploaded: use a newer gocov CLI (the version input; later releases of this component default to one)" >&2
-          else
-            echo "uploading test results: $*"
-            "$dir/gocov" upload-tests "$@" ||
-              echo "warning: the test-results upload failed (see above); test results never fail the job" >&2
-          fi
+          [ "$matched" -eq 1 ] || echo "warning: no test-results files match '$pat'" >&2
+        done
+        # A CLI from before `gocov upload-tests` answers its -h with a usage
+        # error and exit status 1; one that has it, with its flags and 0.
+        if [ "$#" -eq 0 ]; then
+          echo "warning: no test results matched: $GOCOV_TEST_RESULTS" >&2
+        elif ! "$dir/gocov" upload-tests -h >/dev/null 2>&1; then
+          echo "warning: gocov CLI $GOCOV_CLI_VERSION has no upload-tests command, so the test results were not uploaded: use a newer gocov CLI (the version input; later releases of this component default to one)" >&2
+        else
+          echo "uploading test results: $*"
+          "$dir/gocov" upload-tests "$@" ||
+            echo "warning: the test-results upload failed (see above); test results never fail the job" >&2
         fi
         exit "$status"
       }
