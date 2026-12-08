@@ -55,6 +55,7 @@ SHA on merged-results pipelines.
 | `server` | `https://app.gocov.dev` | gocov server URL. Override when self-hosting. |
 | `part` | | Label for this upload when a commit's coverage is split across jobs; the server merges the parts for the same commit. See [parts](https://docs.gocov.dev/parts/). |
 | `ignore` | | Glob patterns for files to leave out of the report, comma-separated (`cmd/preview/**,*_mock.go`). See [ignoring files](https://docs.gocov.dev/ignoring-files/). |
+| `test-results` | | JUnit XML file(s) to upload as the commit's test results, from which gocov lists the slowest tests; comma-separated, shell globs allowed (`junit.xml`, `reports/*.xml`). They must be artifacts of the jobs in `needs`. They never fail the job. See [test results](#test-results). |
 | `fail-on-gate` | `false` | Fail the job, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
 | `allow-failure` | `false` | Let the pipeline pass when the job fails: over a failed upload or, with `fail-on-gate`, a failed gate. |
 | `version` | `v0.44.0` | gocov CLI release to install. The default is the one this component release was tested against. A version older than v0.42.0 uploads several files one at a time, each replacing the one before, so only the last one counts; the job warns when that happens. |
@@ -146,6 +147,34 @@ from the commits that skip it, and their total leaves it out. List that part
 under **Carried parts** in the repository's gocov settings, and those commits
 take it from the last upload that measured it instead — see
 [Carrying a part forward](https://docs.gocov.dev/parts/#carrying-a-part-forward).
+
+## Test results
+
+gocov also lists each branch's slowest tests, from the JUnit XML reports
+your test job writes. Name them in `test-results`, as artifacts of the
+jobs in `needs` like the coverage files:
+
+```yaml
+include:
+  - component: gitlab.com/gocov/gocov/upload@1
+    inputs:
+      files: coverage.out
+      test-results: junit.xml
+      needs: [test]
+
+test:
+  script: go run gotest.tools/gotestsum@v1.13.0 --junitfile junit.xml -- -covermode=atomic -coverprofile=coverage.out ./...
+  artifacts:
+    paths: [coverage.out, junit.xml]
+```
+
+The reports go up in one upload after the coverage, whatever came of it,
+with the same token or OIDC identity and the same `part`. They never fail
+the job: a pattern that matches nothing, a `version` without
+`gocov upload-tests` or a failed upload is only a warning in the job's
+log, and the job exits as it would have without them. See
+[slowest tests](https://docs.gocov.dev/test-results/) for how each test
+runner writes JUnit XML.
 
 ## Self-hosting
 

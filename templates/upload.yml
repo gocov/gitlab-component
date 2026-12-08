@@ -8,6 +8,12 @@
 # with exit status 1 if it never arrives. Project, commit, branch and merge
 # request are auto-detected by the CLI from the GitLab CI environment.
 #
+# With the test-results input, the job then uploads the JUnit XML files it
+# names as well (`gocov upload-tests`), whatever came of the coverage
+# upload, with the same credentials and part. That never changes the job's
+# exit status: no file matching, a CLI without the command or a failed
+# upload is only a warning.
+#
 # Credentials, in the CLI's own precedence order:
 #   1. $GOCOV_TOKEN — a masked (not protected) CI/CD variable on the project
 #      or group, holding the workspace's upload token.
@@ -66,6 +72,17 @@ spec:
         repo's own ignore settings — comma-separated (e.g.
         "cmd/preview/**,*_mock.go").
       default: ""
+    test-results:
+      description: >-
+        JUnit XML file(s) to upload as the commit's test results, from
+        which gocov lists the slowest tests, produced by the jobs in
+        `needs` and passed on as artifacts. Comma-separated, shell globs
+        allowed (e.g. "junit.xml" or "reports/*.xml"). They go up after the
+        coverage, whatever came of it, with the same credentials and
+        `part`, and never fail the job: a file that does not match, a CLI
+        without the command or a failed upload is only a warning. Empty by
+        default: no test results.
+      default: ""
     fail-on-gate:
       description: >-
         Fail the job, with exit status 3, when the commit fails its
@@ -105,6 +122,7 @@ spec:
     GOCOV_PART: $[[ inputs.part ]]
     GOCOV_IGNORE: $[[ inputs.ignore ]]
     GOCOV_FILES: $[[ inputs.files ]]
+    GOCOV_TEST_RESULTS: $[[ inputs.test-results ]]
     GOCOV_CLI_VERSION: $[[ inputs.version ]]
   script:
     - |
@@ -148,6 +166,45 @@ spec:
       mv "$dir/gocov-linux-$arch" "$dir/gocov"
       chmod +x "$dir/gocov"
       echo "gocov CLI $GOCOV_CLI_VERSION installed"
+      # finish <status>: end the job with <status>, after uploading the
+      # files the test-results input names, if any. Every exit from here
+      # on goes through it, so the test results go up whatever came of
+      # the coverage, and nothing in it changes the status: each problem
+      # is only a warning. Not an EXIT trap, since the runner may own the
+      # shell this script runs in.
+      finish() {
+        status=$1
+        [ -n "${GOCOV_TEST_RESULTS:-}" ] || exit "$status"
+        # The patterns are expanded as the coverage files' are below, into
+        # the function's own positional parameters, which leaves the
+        # script's, the coverage files, as they are.
+        rest="$GOCOV_TEST_RESULTS,"
+        set --
+        while [ -n "$rest" ]; do
+          pat=${rest%%,*}; rest=${rest#*,}
+          pat=$(printf '%s' "$pat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          [ -n "$pat" ] || continue
+          matched=0
+          for f in $pat; do
+            [ -e "$f" ] || continue
+            matched=1
+            set -- "$@" "$f"
+          done
+          [ "$matched" -eq 1 ] || echo "warning: no test-results files match '$pat'" >&2
+        done
+        # A CLI from before `gocov upload-tests` answers its -h with a usage
+        # error and exit status 1; one that has it, with its flags and 0.
+        if [ "$#" -eq 0 ]; then
+          echo "warning: no test results matched: $GOCOV_TEST_RESULTS" >&2
+        elif ! "$dir/gocov" upload-tests -h >/dev/null 2>&1; then
+          echo "warning: gocov CLI $GOCOV_CLI_VERSION has no upload-tests command, so the test results were not uploaded: use a newer gocov CLI (the version input; later releases of this component default to one)" >&2
+        else
+          echo "uploading test results: $*"
+          "$dir/gocov" upload-tests "$@" ||
+            echo "warning: the test-results upload failed (see above); test results never fail the job" >&2
+        fi
+        exit "$status"
+      }
       # --- upload
       if [ -z "${GOCOV_TOKEN:-}" ]; then
         echo "no GOCOV_TOKEN — uploading via OIDC, verified by the server through the workspace's GitLab connection"
@@ -178,7 +235,7 @@ spec:
         [ "$matched" -eq 1 ] || echo "warning: no files match '$pat'" >&2
       done
       n=$#
-      [ "$n" -gt 0 ] || { echo "gocov: no coverage files matched: $GOCOV_FILES" >&2; exit 1; }
+      [ "$n" -gt 0 ] || { echo "gocov: no coverage files matched: $GOCOV_FILES" >&2; finish 1; }
       # --- which CLI: from v0.42.0 on, `gocov upload` takes several files
       # and sends them as one upload, which the server merges into one
       # report. `gocov version` prints "gocov vX.Y.Z"; anything that is not
@@ -200,9 +257,9 @@ spec:
         rc=0
         "$dir/gocov" upload $gate_flag "$@" || rc=$?
         case "$rc" in
-          0) exit 0 ;;
-          3) echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; exit 3 ;;
-          *) echo "gocov: the upload of $n files failed" >&2; exit 1 ;;
+          0) finish 0 ;;
+          3) echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; finish 3 ;;
+          *) echo "gocov: the upload of $n files failed" >&2; finish 1 ;;
         esac
       fi
       # One file, or an older CLI that takes one file per upload. Every
@@ -224,5 +281,6 @@ spec:
         esac
       done
       [ "$failed" -eq 0 ] || echo "gocov: $failed of $n upload(s) failed" >&2
-      [ "$gate" -eq 0 ] || { echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; exit 3; }
-      [ "$failed" -eq 0 ] || exit 1
+      [ "$gate" -eq 0 ] || { echo "gocov: fail-on-gate: failing the job with exit status 3" >&2; finish 3; }
+      [ "$failed" -eq 0 ] || finish 1
+      finish 0
