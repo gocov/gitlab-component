@@ -3,8 +3,9 @@
 Changes merged since the last release wait under `## Unreleased`; the
 next release moves them under its version.
 
-## Unreleased
+## 1.32.0
 
+- Install gocov CLI v0.45.0 (was v0.44.0).
 - Add the test-results input: JUnit XML files, uploaded after the coverage
   (`gocov upload-tests`) with the same credentials and part, from which
   gocov lists each branch's slowest tests. It never fails the job; with a
