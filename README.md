@@ -58,7 +58,7 @@ SHA on merged-results pipelines.
 | `test-results` | | JUnit XML file(s) to upload as the commit's test results, from which gocov lists the slowest tests; comma-separated, shell globs allowed (`junit.xml`, `reports/*.xml`). They must be artifacts of the jobs in `needs`. They never fail the job. See [test results](#test-results). |
 | `fail-on-gate` | `false` | Fail the job, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
 | `allow-failure` | `false` | Let the pipeline pass when the job fails: over a failed upload or, with `fail-on-gate`, a failed gate. |
-| `version` | `v0.45.0` | gocov CLI release to install. The default is the one this component release was tested against. A version older than v0.42.0 uploads several files one at a time, each replacing the one before, so only the last one counts; the job warns when that happens. |
+| `version` | `v0.45.1` | gocov CLI release to install. The default is the one this component release was tested against. A version older than v0.42.0 uploads several files one at a time, each replacing the one before, so only the last one counts; the job warns when that happens. |
 | `image` | `alpine:3.22` | Image for the upload job. Anything with a POSIX `sh`, `wget` or `curl`, and `sha256sum`. |
 
 The token is never an input: the job reads `GOCOV_TOKEN` from the CI/CD
